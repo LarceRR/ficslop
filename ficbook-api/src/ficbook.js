@@ -11,7 +11,7 @@ const MIN_REQUEST_INTERVAL_MS = 3000;
 const MAX_REQUEST_JITTER_MS = 1500;
 
 let lastNavigationAt = 0;
-let pickInProgress = false;
+let ficbookOperationInProgress = false;
 
 class FicbookError extends Error {
   constructor(message, code) {
@@ -26,19 +26,19 @@ function sleep(ms) {
 }
 
 async function withFicbookLock(operation) {
-  if (pickInProgress) {
+  if (ficbookOperationInProgress) {
     throw new FicbookError(
       "Another Ficbook operation is already running",
       "FICBOOK_OPERATION_IN_PROGRESS"
     );
   }
 
-  pickInProgress = true;
+  ficbookOperationInProgress = true;
 
   try {
     return await operation();
   } finally {
-    pickInProgress = false;
+    ficbookOperationInProgress = false;
   }
 }
 
