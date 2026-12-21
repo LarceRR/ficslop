@@ -5,6 +5,7 @@ import {
 
 import { refreshBrowserState } from "../browser.js";
 import { createAuthSession } from "../auth-sessions.js";
+import { normalizeFicId } from "../ficbook-routing.js";
 
 function sendInteractionRequired(res, sendJson, browser) {
   const auth = createAuthSession();
@@ -108,11 +109,11 @@ export function handleRandomFicMetadata(res, sendJson) {
 }
 
 export function handleFicById(res, sendJson, ficId) {
-  if (!/^\d+$/.test(String(ficId ?? ""))) {
+  if (!normalizeFicId(ficId)) {
     return sendJson(res, 400, {
       success: false,
       code: "INVALID_FIC_ID",
-      message: "Некорректный ID фанфика"
+      message: "Некорректный идентификатор фанфика"
     });
   }
 
