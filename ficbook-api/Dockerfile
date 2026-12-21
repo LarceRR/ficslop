@@ -36,7 +36,7 @@ COPY --chown=node:node entrypoint.sh ./entrypoint.sh
 
 USER node
 
-RUN chmod +x ./entrypoint.sh
+RUN sed -i 's/\r$//' ./entrypoint.sh && chmod +x ./entrypoint.sh
 
 EXPOSE 3000 6080
 
