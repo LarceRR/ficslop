@@ -151,7 +151,10 @@ async function readFicDetails(page, ficId) {
     // also contain one. Require the story-specific metadata section.
     const storySection = document.querySelector("section.chapter-info");
     const header = storySection?.querySelector("header") || storySection;
-    const title = header?.querySelector("h1")?.innerText.trim();
+    const title =
+      header?.querySelector("h1")?.innerText.trim() ||
+      storySection?.querySelector("h1")?.innerText.trim() ||
+      document.querySelector("h1")?.innerText.trim();
 
     if (!storySection || !title) {
       return null;
