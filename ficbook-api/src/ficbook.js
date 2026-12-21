@@ -504,35 +504,72 @@ export async function pickRandomFic() {
     console.log("[FICBOOK] Looking for random-work control...");
 
     const randomControl = await findRandomWorkControl(page);
+    let randomControlClicked = false;
 
-    if (!randomControl) {
-      throw new FicbookError(
-        "Ficbook random-work control was not found. Checked accessible links/buttons, aria-label, title, random hrefs and visible text.",
-        "RANDOM_LINK_NOT_FOUND"
+    if (randomControl) {
+      console.log(
+        "[FICBOOK] Random-work control matched: " +
+        randomControl.strategy
+      );
+
+      try {
+        await randomControl.locator.click({ timeout: 20000 });
+        randomControlClicked = true;
+      } catch (error) {
+        console.warn(
+          "[FICBOOK] Random-work control click failed; " +
+          "will try the direct random route: " +
+          error.message
+        );
+      }
+    } else {
+      console.warn(
+        "[FICBOOK] Random-work control was not found; " +
+        "will try the direct random route."
       );
     }
 
-    console.log(
-      "[FICBOOK] Random-work control matched: " +
-      randomControl.strategy
-    );
+    if (randomControlClicked) {
+      await page.waitForLoadState("domcontentloaded", {
+        timeout: 30000
+      }).catch(() => {});
 
-    await randomControl.locator.click({ timeout: 20000 });
+      await page.waitForLoadState("networkidle", {
+        timeout: 8000
+      }).catch(() => {});
+    }
 
-    await page.waitForLoadState("domcontentloaded", {
-      timeout: 30000
-    }).catch(() => {});
+    let currentUrl = new URL(page.url());
+    let parts = currentUrl.pathname.split("/").filter(Boolean);
 
-    await page.waitForLoadState("networkidle", {
-      timeout: 8000
-    }).catch(() => {});
+    // Ficbook also exposes random selection through its public /randomfic route.
+    // Use it when the homepage control is missing or does not navigate to a work.
+    if (
+      parts[0] !== "readfic" ||
+      !/^\\d+$/.test(parts[1] ?? "")
+    ) {
+      console.log("[FICBOOK] Opening direct random route: /randomfic");
+
+      await openPage(page, "/randomfic");
+
+      await page.waitForLoadState("domcontentloaded", {
+        timeout: 30000
+      }).catch(() => {});
+
+      await page.waitForLoadState("networkidle", {
+        timeout: 8000
+      }).catch(() => {});
+    }
 
     await ensureFicbookAccess();
 
-    const currentUrl = new URL(page.url());
-    const parts = currentUrl.pathname.split("/").filter(Boolean);
+    currentUrl = new URL(page.url());
+    parts = currentUrl.pathname.split("/").filter(Boolean);
 
-    if (parts[0] !== "readfic" || !parts[1]) {
+    if (
+      parts[0] !== "readfic" ||
+      !/^\\d+$/.test(parts[1] ?? "")
+    ) {
       throw new FicbookError(
         `Random-work link did not open a fanfic: ${currentUrl.pathname}`,
         "RANDOM_FIC_NOT_OPENED"
