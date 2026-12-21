@@ -1,21 +1,57 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { extractNumericFicId } from "../src/ficbook-routing.js";
+import {
+  buildFicbookReadPath,
+  normalizeFicId,
+  parseFicbookReadPath
+} from "../src/ficbook-routing.js";
 
-test("extracts numeric Ficbook story IDs", () => {
-  assert.equal(extractNumericFicId("/readfic/3865113"), "3865113");
-  assert.equal(extractNumericFicId("/readfic/1/"), "1");
-});
-
-test("rejects UUID routes returned by a failed random selection", () => {
-  assert.equal(
-    extractNumericFicId("/readfic/018d88a3-8c1a-749a-ac7d-a9dcf009c342"),
-    null
+test("accepts legacy numeric story IDs", () => {
+  assert.equal(normalizeFicId("3865113"), "3865113");
+  assert.deepEqual(
+    parseFicbookReadPath("/readfic/3865113"),
+    { ficId: "3865113", chapterId: null }
   );
 });
 
-test("rejects chapter paths and unrelated routes", () => {
-  assert.equal(extractNumericFicId("/readfic/3865113/2"), null);
-  assert.equal(extractNumericFicId("/randomfic"), null);
-  assert.equal(extractNumericFicId("/authors/123"), null);
+test("accepts UUID story IDs without format-specific branching", () => {
+  const uuid = "018d88a3-8c1a-749a-ac7d-a9dcf009c342";
+
+  assert.equal(normalizeFicId(uuid), uuid);
+  assert.deepEqual(
+    parseFicbookReadPath("/readfic/" + uuid),
+    { ficId: uuid, chapterId: null }
+  );
+  assert.equal(
+    buildFicbookReadPath(uuid),
+    "/readfic/" + uuid
+  );
+});
+
+test("accepts opaque story IDs in chapter routes", () => {
+  const id = "legacy_key-01";
+  assert.deepEqual(
+    parseFicbookReadPath("/readfic/" + id + "/2"),
+    { ficId: id, chapterId: "2" }
+  );
+});
+
+test("decodes URL-encoded IDs and builds safe story paths", () => {
+  assert.deepEqual(
+    parseFicbookReadPath("/readfic/work%20id"),
+    { ficId: "work id", chapterId: null }
+  );
+  assert.equal(
+    buildFicbookReadPath("work id"),
+    "/readfic/work%20id"
+  );
+});
+
+test("rejects malformed or structurally unsafe paths", () => {
+  assert.equal(parseFicbookReadPath("/randomfic"), null);
+  assert.equal(parseFicbookReadPath("/readfic/"), null);
+  assert.equal(parseFicbookReadPath("/readfic/id/part/extra"), null);
+  assert.equal(parseFicbookReadPath("/readfic/%2Fetc%2Fpasswd"), null);
+  assert.equal(normalizeFicId(".."), null);
+  assert.equal(normalizeFicId(""), null);
 });
