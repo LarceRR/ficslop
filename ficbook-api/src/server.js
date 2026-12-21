@@ -320,7 +320,7 @@ function shutdown() {
   shuttingDown = true;
   console.log("[API] Shutting down...");
 
-  const forceTimer = setTimeout(() => process.exit(1), 10000);
+  const forceTimer = setTimeout(() => process.exit(1), 50000);
   forceTimer.unref();
 
   server.close(async () => {
