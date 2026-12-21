@@ -5,7 +5,11 @@ import {
   selectChapterContent
 } from "./ficbook-content.js";
 import { buildFicMetadata } from "./ficbook-metadata.js";
-import { extractNumericFicId } from "./ficbook-routing.js";
+import {
+  buildFicbookReadPath,
+  normalizeFicId,
+  parseFicbookReadPath
+} from "./ficbook-routing.js";
 
 const BASE_URL = "https://ficbook.net";
 const MIN_REQUEST_INTERVAL_MS = 3000;
@@ -143,21 +147,19 @@ async function openPage(page, path) {
 
 async function readFicDetails(page, ficId) {
   return page.evaluate(({ ficId }) => {
-    const header =
-      document.querySelector("section.chapter-info > header") ||
-      document.querySelector("section.chapter-info header");
+    // A generic h1 is not enough: 404, search and other Ficbook pages can
+    // also contain one. Require the story-specific metadata section.
+    const storySection = document.querySelector("section.chapter-info");
+    const header = storySection?.querySelector("header") || storySection;
+    const title = header?.querySelector("h1")?.innerText.trim();
 
-    const title =
-      header?.querySelector("h1")?.innerText.trim() ||
-      document.querySelector("h1")?.innerText.trim();
-
-    if (!title) {
+    if (!storySection || !title) {
       return null;
     }
 
     const fields = {};
 
-    for (const strong of header?.querySelectorAll("strong") ?? []) {
+    for (const strong of header.querySelectorAll("strong")) {
       const name = strong.innerText.trim().replace(/:$/, "");
       const value = strong.parentElement?.innerText
         .replace(strong.innerText, "")
@@ -166,13 +168,13 @@ async function readFicDetails(page, ficId) {
       if (value) fields[name] = value;
     }
 
-    const factLines = (header?.innerText ?? "")
+    const factLines = (header.innerText ?? "")
       .split("\n")
       .map(value => value.trim())
       .filter(Boolean);
 
     const tags = Array.from(
-      header?.querySelectorAll('a[href^="/tags/"]') ?? []
+      header.querySelectorAll('a[href^="/tags/"]')
     )
       .map(el => el.innerText.trim())
       .filter(Boolean);
@@ -181,7 +183,7 @@ async function readFicDetails(page, ficId) {
       id: ficId,
       title,
       author: Array.from(
-        header?.querySelectorAll('a[href*="/authors/"]') ?? []
+        header.querySelectorAll('a[href*="/authors/"]')
       )
         .map(link => link.innerText.trim())
         .find(Boolean) ?? null,
@@ -327,10 +329,17 @@ async function collectChapterLinks(page, ficId) {
           if (
             url.hostname !== location.hostname ||
             parts.length !== 3 ||
-            parts[0] !== "readfic" ||
-            parts[1] !== id ||
-            !/^\d+$/.test(parts[2])
+            parts[0] !== "readfic"
           ) {
+            return [];
+          }
+
+          const parentId = decodeURIComponent(parts[1]);
+          const chapterId = decodeURIComponent(parts[2]);
+
+          // Story IDs are opaque: compare the full parent ID, do not assume
+          // it is numeric or has any particular UUID shape.
+          if (parentId !== id || !chapterId) {
             return [];
           }
 
@@ -355,14 +364,13 @@ async function collectChapterLinks(page, ficId) {
   );
 
   const currentUrl = new URL(page.url());
-  const currentParts = currentUrl.pathname.split("/").filter(Boolean);
+  const currentRoute = parseFicbookReadPath(currentUrl.pathname);
 
   // One-part works render their text without a chapter navigation list.
   if (
     links.length === 0 &&
-    currentParts.length === 2 &&
-    currentParts[0] === "readfic" &&
-    currentParts[1] === String(ficId)
+    currentRoute?.ficId === String(ficId) &&
+    currentRoute.chapterId === null
   ) {
     const hasContent = await hasChapterContent(page);
 
@@ -376,13 +384,11 @@ async function collectChapterLinks(page, ficId) {
     }
   }
 
-  // Если Ficbook сразу открыл страницу отдельной главы,
-  // добавляем её даже при отсутствии ссылки в навигации.
+  // If Ficbook opened a specific chapter directly, include it even when the
+  // chapter navigation list does not contain a link to the current page.
   if (
-    currentParts.length === 3 &&
-    currentParts[0] === "readfic" &&
-    currentParts[1] === String(ficId) &&
-    /^\d+$/.test(currentParts[2]) &&
+    currentRoute?.ficId === String(ficId) &&
+    currentRoute.chapterId !== null &&
     !links.some(item => item.url === currentUrl.pathname)
   ) {
     links.unshift({
@@ -553,7 +559,8 @@ export async function pickRandomFicMetadata() {
   return withFicbookLock(async () => {
     const page = getBrowserPage();
     let ficId = null;
-    let lastObservedRoute = null;
+    let details = null;
+    let lastObservedPage = null;
 
     for (
       let attempt = 1;
@@ -580,9 +587,6 @@ export async function pickRandomFicMetadata() {
         );
 
         try {
-          // Register the navigation waiter before clicking. Waiting for
-          // domcontentloaded after click can resolve against the old document,
-          // leaving us to inspect an intermediate URL.
           const [navigation] = await Promise.all([
             page.waitForNavigation({
               waitUntil: "domcontentloaded",
@@ -617,17 +621,22 @@ export async function pickRandomFicMetadata() {
         }).catch(() => {});
       }
 
-      let currentUrl = new URL(page.url());
-      ficId = extractNumericFicId(currentUrl.pathname);
+      let currentRoute = parseFicbookReadPath(
+        new URL(page.url()).pathname
+      );
 
-      // Ficbook's public story IDs are numeric. A UUID-shaped /readfic/
-      // destination is not accepted as a story; try the canonical random
-      // route instead of failing the whole n8n execution immediately.
-      if (!ficId) {
+      let candidateDetails = currentRoute
+        ? await readFicDetails(page, currentRoute.ficId)
+        : null;
+
+      // If the homepage control did not open an actual work page, use
+      // Ficbook's direct random route as a fallback. The route ID format is
+      // intentionally irrelevant; the loaded work page is the validation.
+      if (!candidateDetails) {
         console.warn(
-          "[FICBOOK] Random control returned an unexpected route: " +
-          currentUrl.pathname +
-          "; trying /randomfic."
+          "[FICBOOK] Random control did not open a verified work page; " +
+          "trying /randomfic. Current URL: " +
+          page.url()
         );
 
         await openPage(page, "/randomfic");
@@ -638,51 +647,57 @@ export async function pickRandomFicMetadata() {
 
         await ensureFicbookAccess();
 
-        currentUrl = new URL(page.url());
-        ficId = extractNumericFicId(currentUrl.pathname);
+        currentRoute = parseFicbookReadPath(
+          new URL(page.url()).pathname
+        );
+
+        candidateDetails = currentRoute
+          ? await readFicDetails(page, currentRoute.ficId)
+          : null;
       }
 
-      if (ficId) {
+      if (currentRoute && candidateDetails) {
+        ficId = currentRoute.ficId;
+        details = candidateDetails;
+
+        console.log(
+          "[FICBOOK] Verified work page: " +
+          page.url() +
+          " — " +
+          details.title
+        );
+
         break;
       }
 
-      lastObservedRoute = {
+      lastObservedPage = {
         url: page.url(),
         title: await page.title().catch(() => null)
       };
 
       console.warn(
-        "[FICBOOK] Random selection did not produce a numeric story ID. " +
+        "[FICBOOK] Random selection did not open a verified work page. " +
         `Attempt ${attempt}/${RANDOM_FIC_MAX_ATTEMPTS}; ` +
         "URL: " +
-        lastObservedRoute.url +
+        lastObservedPage.url +
         "; title: " +
-        (lastObservedRoute.title ?? "unknown")
+        (lastObservedPage.title ?? "unknown")
       );
     }
 
-    if (!ficId) {
+    if (!ficId || !details) {
       throw new FicbookError(
-        "Ficbook did not return a numeric story ID after " +
+        "Ficbook did not open a verified work page after " +
         RANDOM_FIC_MAX_ATTEMPTS +
         " attempts. Last URL: " +
-        (lastObservedRoute?.url ?? page.url()) +
+        (lastObservedPage?.url ?? page.url()) +
         "; page title: " +
-        (lastObservedRoute?.title ?? "unknown"),
+        (lastObservedPage?.title ?? "unknown"),
         "RANDOM_FIC_NOT_OPENED"
       );
     }
 
     console.log("[FICBOOK] Selected random work: " + ficId);
-
-    const details = await readFicDetails(page, ficId);
-
-    if (!details) {
-      throw new FicbookError(
-        "Could not read fanfic metadata",
-        "FIC_METADATA_NOT_FOUND"
-      );
-    }
 
     details.sizeCategory = getSizeCategory(details.size ?? "");
 
@@ -696,7 +711,7 @@ export async function pickRandomFicMetadata() {
     }
 
     const metadata = buildFicMetadata(details, {
-      url: BASE_URL + "/readfic/" + ficId,
+      url: BASE_URL + buildFicbookReadPath(ficId),
       chapterCount: chapterLinks.length
     });
 
@@ -717,9 +732,9 @@ export async function pickRandomFicMetadata() {
 }
 
 export async function getFicById(ficId) {
-  const id = String(ficId ?? "").trim();
+  const id = normalizeFicId(ficId);
 
-  if (!/^\d+$/.test(id)) {
+  if (!id) {
     throw new FicbookError(
       "Invalid fanfic ID",
       "INVALID_FIC_ID"
@@ -728,7 +743,7 @@ export async function getFicById(ficId) {
 
   return withFicbookLock(async () => {
     const page = getBrowserPage();
-    const ficPath = "/readfic/" + id;
+    const ficPath = buildFicbookReadPath(id);
 
     await ensureFicbookAccess();
 
@@ -736,18 +751,32 @@ export async function getFicById(ficId) {
       await openPage(page, ficPath);
     }
 
-    const details = await readFicDetails(page, id);
+    const currentRoute = parseFicbookReadPath(
+      new URL(page.url()).pathname
+    );
+
+    if (!currentRoute) {
+      throw new FicbookError(
+        "Ficbook did not open a story page for ID: " + id,
+        "FIC_NOT_FOUND"
+      );
+    }
+
+    // Ficbook may canonicalize an alias to another ID. Continue with the ID
+    // from the page that actually opened, not the requested alias.
+    const actualFicId = currentRoute.ficId;
+    const details = await readFicDetails(page, actualFicId);
 
     if (!details) {
       throw new FicbookError(
-        "Could not read fanfic metadata",
-        "FIC_METADATA_NOT_FOUND"
+        "Ficbook opened a route without story metadata: " + page.url(),
+        "FIC_NOT_FOUND"
       );
     }
 
     details.sizeCategory = getSizeCategory(details.size ?? "");
 
-    const chapterLinks = await collectChapterLinks(page, id);
+    const chapterLinks = await collectChapterLinks(page, actualFicId);
 
     if (chapterLinks.length === 0) {
       throw new FicbookError(
@@ -795,7 +824,7 @@ export async function getFicById(ficId) {
       .join("\n\n");
 
     const metadata = buildFicMetadata(details, {
-      url: BASE_URL + "/readfic/" + id,
+      url: BASE_URL + buildFicbookReadPath(actualFicId),
       chapterCount: chapters.length
     });
 
