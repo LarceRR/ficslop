@@ -546,7 +546,7 @@ export async function pickRandomFic() {
     // Use it when the homepage control is missing or does not navigate to a work.
     if (
       parts[0] !== "readfic" ||
-      !/^\\d+$/.test(parts[1] ?? "")
+      !/^\d+$/.test(parts[1] ?? "")
     ) {
       console.log("[FICBOOK] Opening direct random route: /randomfic");
 
@@ -568,7 +568,7 @@ export async function pickRandomFic() {
 
     if (
       parts[0] !== "readfic" ||
-      !/^\\d+$/.test(parts[1] ?? "")
+      !/^\d+$/.test(parts[1] ?? "")
     ) {
       throw new FicbookError(
         `Random-work link did not open a fanfic: ${currentUrl.pathname}`,
