@@ -28,11 +28,12 @@ test("accepts UUID story IDs without format-specific branching", () => {
   );
 });
 
-test("accepts opaque story IDs in chapter routes", () => {
+test("accepts opaque story and chapter IDs in chapter routes", () => {
   const id = "legacy_key-01";
+  const chapterId = "part-018d88a3-8c1a-749a-ac7d-a9dcf009c342";
   assert.deepEqual(
-    parseFicbookReadPath("/readfic/" + id + "/2"),
-    { ficId: id, chapterId: "2" }
+    parseFicbookReadPath("/readfic/" + id + "/" + chapterId),
+    { ficId: id, chapterId }
   );
 });
 
