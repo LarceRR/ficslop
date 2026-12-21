@@ -1,4 +1,6 @@
 import { chromium } from "patchright";
+import { mkdir } from "node:fs/promises";
+import { recoverChromeProfile } from "./chrome-profile.js";
 
 const USER_DATA_DIR =
   process.env.FICBOOK_USER_DATA_DIR ?? "./.ficbook-profile";
@@ -215,6 +217,19 @@ export async function startBrowser() {
   });
 
   try {
+    await mkdir(USER_DATA_DIR, { recursive: true });
+
+    const removedProfileArtifacts = await recoverChromeProfile(
+      USER_DATA_DIR
+    );
+
+    if (removedProfileArtifacts.length > 0) {
+      console.warn(
+        "[BROWSER] Removed stale Chrome profile artifacts: " +
+        removedProfileArtifacts.join(", ")
+      );
+    }
+
     console.log("[BROWSER] Launching Chrome...");
 
     browserContext = await chromium.launchPersistentContext(
