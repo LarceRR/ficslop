@@ -1,8 +1,60 @@
 /**
- * Ficbook story IDs are numeric. A random-route destination containing a UUID
- * is not a valid story URL and must be treated as a failed random selection.
+ * Parse Ficbook story and chapter URLs without assuming an ID format.
+ *
+ * Story IDs may be legacy numeric values or newer opaque values such as UUIDs.
+ * We only validate that the value occupies one safe URL path segment. Whether
+ * it is a real work is validated against the loaded Ficbook page.
  */
-export function extractNumericFicId(pathname) {
-  const match = String(pathname ?? "").match(/^\/readfic\/(\d+)\/?$/);
-  return match?.[1] ?? null;
+function decodePathSegment(value) {
+  let decoded;
+
+  try {
+    decoded = decodeURIComponent(String(value ?? ""));
+  } catch {
+    return null;
+  }
+
+  if (
+    !decoded ||
+    decoded === "." ||
+    decoded === ".." ||
+    /[\\/?#\u0000-\u001f\u007f]/.test(decoded)
+  ) {
+    return null;
+  }
+
+  return decoded;
+}
+
+export function normalizeFicId(value) {
+  return decodePathSegment(String(value ?? "").trim());
+}
+
+export function parseFicbookReadPath(pathname) {
+  const match = String(pathname ?? "").match(
+    /^\/readfic\/([^/]+)(?:\/([^/]+))?\/?$/
+  );
+
+  if (!match) return null;
+
+  const ficId = decodePathSegment(match[1]);
+  const chapterId = match[2] === undefined
+    ? null
+    : decodePathSegment(match[2]);
+
+  if (!ficId || (match[2] !== undefined && !chapterId)) {
+    return null;
+  }
+
+  return { ficId, chapterId };
+}
+
+export function buildFicbookReadPath(ficId) {
+  const normalizedId = normalizeFicId(ficId);
+
+  if (!normalizedId) {
+    throw new TypeError("Invalid Ficbook story ID path segment");
+  }
+
+  return "/readfic/" + encodeURIComponent(normalizedId);
 }
