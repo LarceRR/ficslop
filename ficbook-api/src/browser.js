@@ -1,6 +1,7 @@
 import { chromium } from "patchright";
 import { mkdir } from "node:fs/promises";
 import { recoverChromeProfile } from "./chrome-profile.js";
+import { parseFicbookReadPath } from "./ficbook-routing.js";
 
 const USER_DATA_DIR =
   process.env.FICBOOK_USER_DATA_DIR ?? "./.ficbook-profile";
@@ -363,9 +364,12 @@ export async function inspectCurrentChapter(path) {
 
   const target = new URL(path, "https://ficbook.net");
 
+  const chapterRoute = parseFicbookReadPath(target.pathname);
+
   if (
     target.hostname !== "ficbook.net" ||
-    !/^\/readfic\/\d+\/\d+$/.test(target.pathname)
+    !chapterRoute ||
+    chapterRoute.chapterId === null
   ) {
     throw new Error("Invalid Ficbook chapter URL");
   }
