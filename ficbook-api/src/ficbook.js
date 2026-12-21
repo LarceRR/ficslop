@@ -5,10 +5,12 @@ import {
   selectChapterContent
 } from "./ficbook-content.js";
 import { buildFicMetadata } from "./ficbook-metadata.js";
+import { extractNumericFicId } from "./ficbook-routing.js";
 
 const BASE_URL = "https://ficbook.net";
 const MIN_REQUEST_INTERVAL_MS = 3000;
 const MAX_REQUEST_JITTER_MS = 1500;
+const RANDOM_FIC_MAX_ATTEMPTS = 3;
 
 let lastNavigationAt = 0;
 let ficbookOperationInProgress = false;
@@ -550,89 +552,126 @@ async function findRandomWorkControl(page) {
 export async function pickRandomFicMetadata() {
   return withFicbookLock(async () => {
     const page = getBrowserPage();
+    let ficId = null;
+    let lastObservedRoute = null;
 
-    await ensureFicbookAccess();
+    for (
+      let attempt = 1;
+      attempt <= RANDOM_FIC_MAX_ATTEMPTS;
+      attempt += 1
+    ) {
+      await ensureFicbookAccess();
 
-    if (new URL(page.url()).pathname !== "/") {
-      await openPage(page, "/");
-    }
+      if (new URL(page.url()).pathname !== "/") {
+        await openPage(page, "/");
+      }
 
-    console.log("[FICBOOK] Looking for random-work control...");
-
-    const randomControl = await findRandomWorkControl(page);
-    let randomControlClicked = false;
-
-    if (randomControl) {
       console.log(
-        "[FICBOOK] Random-work control matched: " +
-        randomControl.strategy
+        `[FICBOOK] Random selection attempt ${attempt}/${RANDOM_FIC_MAX_ATTEMPTS}`
       );
 
-      try {
-        await randomControl.locator.click({ timeout: 20000 });
-        randomControlClicked = true;
-      } catch (error) {
+      const randomControl = await findRandomWorkControl(page);
+      let randomControlClicked = false;
+
+      if (randomControl) {
+        console.log(
+          "[FICBOOK] Random-work control matched: " +
+          randomControl.strategy
+        );
+
+        try {
+          // Register the navigation waiter before clicking. Waiting for
+          // domcontentloaded after click can resolve against the old document,
+          // leaving us to inspect an intermediate URL.
+          const [navigation] = await Promise.all([
+            page.waitForNavigation({
+              waitUntil: "domcontentloaded",
+              timeout: 30000
+            }),
+            randomControl.locator.click({ timeout: 20000 })
+          ]);
+
+          randomControlClicked = true;
+
+          console.log(
+            "[FICBOOK] Random control navigated to: " +
+            (navigation?.url() ?? page.url())
+          );
+        } catch (error) {
+          console.warn(
+            "[FICBOOK] Random-work control did not complete navigation; " +
+            "will try the direct random route: " +
+            error.message
+          );
+        }
+      } else {
         console.warn(
-          "[FICBOOK] Random-work control click failed; " +
-          "will try the direct random route: " +
-          error.message
+          "[FICBOOK] Random-work control was not found; " +
+          "will try the direct random route."
         );
       }
-    } else {
+
+      if (randomControlClicked) {
+        await page.waitForLoadState("networkidle", {
+          timeout: 8000
+        }).catch(() => {});
+      }
+
+      let currentUrl = new URL(page.url());
+      ficId = extractNumericFicId(currentUrl.pathname);
+
+      // Ficbook's public story IDs are numeric. A UUID-shaped /readfic/
+      // destination is not accepted as a story; try the canonical random
+      // route instead of failing the whole n8n execution immediately.
+      if (!ficId) {
+        console.warn(
+          "[FICBOOK] Random control returned an unexpected route: " +
+          currentUrl.pathname +
+          "; trying /randomfic."
+        );
+
+        await openPage(page, "/randomfic");
+
+        await page.waitForLoadState("networkidle", {
+          timeout: 8000
+        }).catch(() => {});
+
+        await ensureFicbookAccess();
+
+        currentUrl = new URL(page.url());
+        ficId = extractNumericFicId(currentUrl.pathname);
+      }
+
+      if (ficId) {
+        break;
+      }
+
+      lastObservedRoute = {
+        url: page.url(),
+        title: await page.title().catch(() => null)
+      };
+
       console.warn(
-        "[FICBOOK] Random-work control was not found; " +
-        "will try the direct random route."
+        "[FICBOOK] Random selection did not produce a numeric story ID. " +
+        `Attempt ${attempt}/${RANDOM_FIC_MAX_ATTEMPTS}; ` +
+        "URL: " +
+        lastObservedRoute.url +
+        "; title: " +
+        (lastObservedRoute.title ?? "unknown")
       );
     }
 
-    if (randomControlClicked) {
-      await page.waitForLoadState("domcontentloaded", {
-        timeout: 30000
-      }).catch(() => {});
-
-      await page.waitForLoadState("networkidle", {
-        timeout: 8000
-      }).catch(() => {});
-    }
-
-    let currentUrl = new URL(page.url());
-    let parts = currentUrl.pathname.split("/").filter(Boolean);
-
-    // Keep the direct route as a fallback when the homepage control is absent
-    // or does not navigate to a fanfic.
-    if (
-      parts[0] !== "readfic" ||
-      !/^\d+$/.test(parts[1] ?? "")
-    ) {
-      console.log("[FICBOOK] Opening direct random route: /randomfic");
-
-      await openPage(page, "/randomfic");
-
-      await page.waitForLoadState("domcontentloaded", {
-        timeout: 30000
-      }).catch(() => {});
-
-      await page.waitForLoadState("networkidle", {
-        timeout: 8000
-      }).catch(() => {});
-    }
-
-    await ensureFicbookAccess();
-
-    currentUrl = new URL(page.url());
-    parts = currentUrl.pathname.split("/").filter(Boolean);
-
-    if (
-      parts[0] !== "readfic" ||
-      !/^\d+$/.test(parts[1] ?? "")
-    ) {
+    if (!ficId) {
       throw new FicbookError(
-        "Random-work route did not open a fanfic: " + currentUrl.pathname,
+        "Ficbook did not return a numeric story ID after " +
+        RANDOM_FIC_MAX_ATTEMPTS +
+        " attempts. Last URL: " +
+        (lastObservedRoute?.url ?? page.url()) +
+        "; page title: " +
+        (lastObservedRoute?.title ?? "unknown"),
         "RANDOM_FIC_NOT_OPENED"
       );
     }
-
-    const ficId = parts[1];
 
     console.log("[FICBOOK] Selected random work: " + ficId);
 
