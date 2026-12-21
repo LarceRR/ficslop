@@ -4,6 +4,7 @@ import {
   CHAPTER_NOISE_SELECTORS,
   selectChapterContent
 } from "./ficbook-content.js";
+import { buildFicMetadata } from "./ficbook-metadata.js";
 
 const BASE_URL = "https://ficbook.net";
 const MIN_REQUEST_INTERVAL_MS = 3000;
@@ -24,6 +25,22 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+async function withFicbookLock(operation) {
+  if (pickInProgress) {
+    throw new FicbookError(
+      "Another Ficbook operation is already running",
+      "FICBOOK_OPERATION_IN_PROGRESS"
+    );
+  }
+
+  pickInProgress = true;
+
+  try {
+    return await operation();
+  } finally {
+    pickInProgress = false;
+  }
+}
 
 function wordCount(text) {
   return text.split(/\s+/).filter(Boolean).length;
@@ -169,6 +186,7 @@ async function readFicDetails(page, ficId) {
 
       fandoms: fields["Фэндом"] ? [fields["Фэндом"]] : [],
       pairings: fields["Пэйринг и персонажи"] ?? null,
+      description: fields["Описание"] ?? null,
       size: fields["Размер"] ?? null,
       tags,
 
@@ -247,6 +265,53 @@ async function findChapterContent(page) {
   return selectChapterContent(candidates);
 }
 
+async function hasChapterContent(page) {
+  return page.evaluate(({ selectors, noiseSelectors }) => {
+    for (const selector of selectors) {
+      let elements;
+
+      try {
+        elements = document.querySelectorAll(selector);
+      } catch {
+        continue;
+      }
+
+      for (const element of elements) {
+        const style = window.getComputedStyle(element);
+
+        if (
+          style.display === "none" ||
+          style.visibility === "hidden" ||
+          element.getClientRects().length === 0
+        ) {
+          continue;
+        }
+
+        const clone = element.cloneNode(true);
+
+        for (const noiseSelector of noiseSelectors) {
+          try {
+            clone.querySelectorAll(noiseSelector).forEach(node => node.remove());
+          } catch {
+            // Keep the remaining selector fallbacks available.
+          }
+        }
+
+        const text = clone.innerText || clone.textContent || "";
+
+        if (text.trim().length >= 10) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }, {
+    selectors: CHAPTER_CONTENT_SELECTORS,
+    noiseSelectors: CHAPTER_NOISE_SELECTORS
+  });
+}
+
 async function collectChapterLinks(page, ficId) {
   const links = await page.locator("a[href]").evaluateAll(
     (anchors, id) => {
@@ -297,9 +362,9 @@ async function collectChapterLinks(page, ficId) {
     currentParts[0] === "readfic" &&
     currentParts[1] === String(ficId)
   ) {
-    const content = await findChapterContent(page);
+    const hasContent = await hasChapterContent(page);
 
-    if (content) {
+    if (hasContent) {
       console.log("[FICBOOK] Single-part work detected: " + ficId);
 
       return [{
@@ -482,17 +547,8 @@ async function findRandomWorkControl(page) {
   return null;
 }
 
-export async function pickRandomFic() {
-  if (pickInProgress) {
-    throw new FicbookError(
-      "Another Ficbook request is already running",
-      "PICK_IN_PROGRESS"
-    );
-  }
-
-  pickInProgress = true;
-
-  try {
+export async function pickRandomFicMetadata() {
+  return withFicbookLock(async () => {
     const page = getBrowserPage();
 
     await ensureFicbookAccess();
@@ -542,8 +598,8 @@ export async function pickRandomFic() {
     let currentUrl = new URL(page.url());
     let parts = currentUrl.pathname.split("/").filter(Boolean);
 
-    // Ficbook also exposes random selection through its public /randomfic route.
-    // Use it when the homepage control is missing or does not navigate to a work.
+    // Keep the direct route as a fallback when the homepage control is absent
+    // or does not navigate to a fanfic.
     if (
       parts[0] !== "readfic" ||
       !/^\d+$/.test(parts[1] ?? "")
@@ -571,14 +627,14 @@ export async function pickRandomFic() {
       !/^\d+$/.test(parts[1] ?? "")
     ) {
       throw new FicbookError(
-        `Random-work link did not open a fanfic: ${currentUrl.pathname}`,
+        "Random-work route did not open a fanfic: " + currentUrl.pathname,
         "RANDOM_FIC_NOT_OPENED"
       );
     }
 
     const ficId = parts[1];
 
-    console.log(`[FICBOOK] Selected random work: ${ficId}`);
+    console.log("[FICBOOK] Selected random work: " + ficId);
 
     const details = await readFicDetails(page, ficId);
 
@@ -591,8 +647,6 @@ export async function pickRandomFic() {
 
     details.sizeCategory = getSizeCategory(details.size ?? "");
 
-    console.log(`[FICBOOK] Selected: ${details.title}`);
-
     const chapterLinks = await collectChapterLinks(page, ficId);
 
     if (chapterLinks.length === 0) {
@@ -602,13 +656,78 @@ export async function pickRandomFic() {
       );
     }
 
+    const metadata = buildFicMetadata(details, {
+      url: BASE_URL + "/readfic/" + ficId,
+      chapterCount: chapterLinks.length
+    });
+
     console.log(
-      `[FICBOOK] Discovered ${chapterLinks.length} chapter(s)`
+      "[FICBOOK] Metadata ready: " +
+      metadata.title +
+      ", " +
+      metadata.chapterCount +
+      " chapter(s), " +
+      (metadata.pageCount ?? "unknown") +
+      " pages, " +
+      (metadata.declaredWordCount ?? "unknown") +
+      " words declared by Ficbook"
+    );
+
+    return metadata;
+  });
+}
+
+export async function getFicById(ficId) {
+  const id = String(ficId ?? "").trim();
+
+  if (!/^\d+$/.test(id)) {
+    throw new FicbookError(
+      "Invalid fanfic ID",
+      "INVALID_FIC_ID"
+    );
+  }
+
+  return withFicbookLock(async () => {
+    const page = getBrowserPage();
+    const ficPath = "/readfic/" + id;
+
+    await ensureFicbookAccess();
+
+    if (new URL(page.url()).pathname !== ficPath) {
+      await openPage(page, ficPath);
+    }
+
+    const details = await readFicDetails(page, id);
+
+    if (!details) {
+      throw new FicbookError(
+        "Could not read fanfic metadata",
+        "FIC_METADATA_NOT_FOUND"
+      );
+    }
+
+    details.sizeCategory = getSizeCategory(details.size ?? "");
+
+    const chapterLinks = await collectChapterLinks(page, id);
+
+    if (chapterLinks.length === 0) {
+      throw new FicbookError(
+        "No chapter links found. Refusing to return an incomplete work.",
+        "CHAPTER_LINKS_NOT_FOUND"
+      );
+    }
+
+    console.log(
+      "[FICBOOK] Loading full work " +
+      id +
+      ": " +
+      chapterLinks.length +
+      " chapter(s)"
     );
 
     const chapters = [];
 
-    for (let index = 0; index < chapterLinks.length; index++) {
+    for (let index = 0; index < chapterLinks.length; index += 1) {
       const chapter = await readChapter(
         page,
         chapterLinks[index],
@@ -632,26 +751,30 @@ export async function pickRandomFic() {
 
     const fullText = chapters
       .map(chapter =>
-        `===== ${chapter.title} =====\n\n${chapter.text}`
+        "===== " + chapter.title + " =====\n\n" + chapter.text
       )
       .join("\n\n");
 
+    const metadata = buildFicMetadata(details, {
+      url: BASE_URL + "/readfic/" + id,
+      chapterCount: chapters.length
+    });
+
     console.log(
-      `[FICBOOK] Complete: ${chapters.length} chapters, ${totalWords} words`
+      "[FICBOOK] Complete: " +
+      chapters.length +
+      " chapters, " +
+      totalWords +
+      " words"
     );
 
     return {
-      ...details,
-      url: `${BASE_URL}/readfic/${ficId}`,
-      chapterCount: chapters.length,
+      ...metadata,
       totalWords,
       totalCharacters: fullText.length,
       chapters,
       fullText,
       isComplete: true
     };
-
-  } finally {
-    pickInProgress = false;
-  }
+  });
 }
