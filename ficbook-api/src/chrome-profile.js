@@ -1,4 +1,4 @@
-import { readdir, readFile, rm } from "node:fs/promises";
+import { lstat, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -92,6 +92,19 @@ export async function recoverChromeProfile(profileDir, options = {}) {
 
   for (const name of singletonArtifacts) {
     const artifactPath = path.join(profilePath, name);
+
+    try {
+      await lstat(artifactPath);
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        continue;
+      }
+
+      throw new Error(
+        `Could not inspect Chrome profile artifact: ${name}`,
+        { cause: error }
+      );
+    }
 
     try {
       await rm(artifactPath, {
