@@ -10,16 +10,33 @@ VNC_PID=""
 WEBSOCKIFY_PID=""
 
 cleanup() {
-    echo "[SHUTDOWN] Stopping Ficbook GUI..."
+    trap - EXIT INT TERM
+    echo "[SHUTDOWN] Stopping Ficbook API and GUI..."
 
-    for pid in "$API_PID" "$WEBSOCKIFY_PID" "$VNC_PID" "$OPENBOX_PID" "$XVFB_PID"; do
-        if [ -n "$pid" ]; then
-            kill "$pid" 2>/dev/null || true
+    # Give Node.js time to close the HTTP server and Chrome profile cleanly.
+    if [ -n "$API_PID" ] && kill -0 "$API_PID" 2>/dev/null; then
+        echo "[SHUTDOWN] Sending SIGTERM to API (PID=$API_PID)..."
+        kill -TERM "$API_PID" 2>/dev/null || true
+        wait "$API_PID" 2>/dev/null || true
+    fi
+
+    for pid in "$WEBSOCKIFY_PID" "$VNC_PID" "$OPENBOX_PID" "$XVFB_PID"; do
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            kill -TERM "$pid" 2>/dev/null || true
         fi
     done
+
+    for pid in "$WEBSOCKIFY_PID" "$VNC_PID" "$OPENBOX_PID" "$XVFB_PID"; do
+        if [ -n "$pid" ]; then
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
+
+    echo "[SHUTDOWN] Ficbook API and GUI stopped."
 }
 
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 0' INT TERM
 
 echo "[GUI] Starting Xvfb..."
 
@@ -120,4 +137,10 @@ fi
 echo "[NOVNC] Available on port 6080"
 echo "[API] Starting Ficbook API..."
 
-npm start
+# Track Node directly so the shell can forward container shutdown signals.
+node src/server.js &
+API_PID=$!
+
+echo "[API] Ficbook API process started (PID=$API_PID)."
+
+wait "$API_PID"
