@@ -323,15 +323,18 @@ function shutdown() {
   const forceTimer = setTimeout(() => process.exit(1), 50000);
   forceTimer.unref();
 
-  server.close(async () => {
-    try {
-      await closeBrowser();
-    } catch (error) {
-      console.error("[BROWSER SHUTDOWN ERROR]", error);
-    }
+  // Stop accepting requests and abort in-flight HTTP connections so a
+  // long Ficbook request cannot prevent Chrome from closing its profile.
+  server.close();
+  server.closeAllConnections();
 
-    process.exit(0);
-  });
+  closeBrowser()
+    .catch(error => {
+      console.error("[BROWSER SHUTDOWN ERROR]", error);
+    })
+    .finally(() => {
+      process.exit(0);
+    });
 }
 
 process.on("SIGTERM", shutdown);
