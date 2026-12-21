@@ -51,7 +51,7 @@ function sendAuthPage(res, token) {
     "Content-Security-Policy":
       "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-src http://127.0.0.1:6080; frame-ancestors 'none'",
     "Set-Cookie":
-      `ficbook_auth=${token}; HttpOnly; SameSite=Strict; Path=/api/v1/auth; Max-Age=900`
+      `ficbook_auth=${token}; HttpOnly; SameSite=Strict; Path=/api/v1; Max-Age=900`
   });
 
   res.end(`<!DOCTYPE html>
@@ -75,7 +75,7 @@ iframe{width:100%;height:75vh;border:1px solid #444;border-radius:8px;background
 <main>
 <h1>Проверка Ficbook</h1>
 <p>Это браузер Chrome, который использует Ficbook API.</p>
-<p>Подключитесь к VNC с помощью своего пароля. Если Ficbook показывает проверку безопасности, пройдите её вручную.</p>
+<p>Подключитесь к VNC с помощью своего пароля. Если Ficbook показывает проверку безопасности или подтверждение 18+, выполните это действие самостоятельно в открытом браузере.</p>
 
 <div class="status" id="status">Проверяем состояние браузера...</div>
 
@@ -241,10 +241,30 @@ const server = http.createServer(async (req, res) => {
       return sendAuthPage(res, token);
     }
 
-    if (
-      req.method === "GET" &&
-      url.pathname === "/api/v1/debug/chapter"
-    ) {
+    if (url.pathname === "/api/v1/debug/chapter") {
+      if (req.method !== "GET") {
+        return sendJson(res, 405, {
+          success: false,
+          error: "METHOD_NOT_ALLOWED"
+        });
+      }
+
+      if (process.env.FICBOOK_ENABLE_DEBUG_ENDPOINT !== "true") {
+        return sendJson(res, 404, {
+          success: false,
+          error: "NOT_FOUND"
+        });
+      }
+
+      const authToken = getCookie(req, "ficbook_auth");
+
+      if (!validateAuthSession(authToken)) {
+        return sendJson(res, 401, {
+          success: false,
+          error: "AUTH_SESSION_REQUIRED"
+        });
+      }
+
       const chapterPath = url.searchParams.get("path");
 
       if (!chapterPath) {

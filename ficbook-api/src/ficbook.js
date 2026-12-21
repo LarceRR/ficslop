@@ -1,4 +1,9 @@
 import { getBrowserPage, refreshBrowserState } from "./browser.js";
+import {
+  CHAPTER_CONTENT_SELECTORS,
+  CHAPTER_NOISE_SELECTORS,
+  selectChapterContent
+} from "./ficbook-content.js";
 
 const BASE_URL = "https://ficbook.net";
 const MIN_REQUEST_INTERVAL_MS = 3000;
@@ -19,12 +24,6 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-function normalizeText(text) {
-  return String(text ?? "")
-    .normalize("NFKC")
-    .replace(/\s+/g, " ")
-    .trim();
-}
 
 function wordCount(text) {
   return text.split(/\s+/).filter(Boolean).length;
@@ -188,6 +187,66 @@ async function readFicDetails(page, ficId) {
   }, { ficId });
 }
 
+async function findChapterContent(page) {
+  const candidates = await page.evaluate(({ selectors, noiseSelectors }) => {
+    const seen = new Set();
+    const results = [];
+
+    for (const selector of selectors) {
+      let elements;
+
+      try {
+        elements = document.querySelectorAll(selector);
+      } catch {
+        continue;
+      }
+
+      for (const element of elements) {
+        if (seen.has(element)) continue;
+        seen.add(element);
+
+        const style = window.getComputedStyle(element);
+
+        if (
+          style.display === "none" ||
+          style.visibility === "hidden" ||
+          element.getClientRects().length === 0
+        ) {
+          continue;
+        }
+
+        const clone = element.cloneNode(true);
+
+        for (const noiseSelector of noiseSelectors) {
+          try {
+            clone.querySelectorAll(noiseSelector).forEach(node => node.remove());
+          } catch {
+            // Keep scanning when Ficbook changes or invalidates one selector.
+          }
+        }
+
+        const text = clone.innerText || clone.textContent || "";
+        if (!text.trim()) continue;
+
+        results.push({
+          selector,
+          text,
+          paragraphCount: clone.querySelectorAll("p").length,
+          linkTextLength: Array.from(clone.querySelectorAll("a"))
+            .reduce((total, link) => total + (link.innerText || "").length, 0)
+        });
+      }
+    }
+
+    return results;
+  }, {
+    selectors: CHAPTER_CONTENT_SELECTORS,
+    noiseSelectors: CHAPTER_NOISE_SELECTORS
+  });
+
+  return selectChapterContent(candidates);
+}
+
 async function collectChapterLinks(page, ficId) {
   const links = await page.locator("a[href]").evaluateAll(
     (anchors, id) => {
@@ -231,48 +290,22 @@ async function collectChapterLinks(page, ficId) {
   const currentUrl = new URL(page.url());
   const currentParts = currentUrl.pathname.split("/").filter(Boolean);
 
-  // Одночастный фанфик:
-  // Ficbook сразу отображает текст на странице /readfic/{ficId}.
+  // One-part works render their text without a chapter navigation list.
   if (
     links.length === 0 &&
     currentParts.length === 2 &&
     currentParts[0] === "readfic" &&
     currentParts[1] === String(ficId)
   ) {
-    const contentSelectors = [
-      "#content",
-      '[itemprop="articleBody"]',
-      "#part_content",
-      "#chapter-content",
-      ".chapter-content",
-      ".chapter-text",
-      ".text-content",
-      ".fanfic-text",
-      ".part-content",
-      "article .text",
-      ".content .text",
-      ".chapter .text"
-    ];
+    const content = await findChapterContent(page);
 
-    for (const selector of contentSelectors) {
-      const locator = page.locator(selector).first();
+    if (content) {
+      console.log("[FICBOOK] Single-part work detected: " + ficId);
 
-      if (await locator.count() === 0) continue;
-
-      const text = await locator.innerText({
-        timeout: 4000
-      }).catch(() => "");
-
-      if (text.trim().length > 0) {
-        console.log(
-          `[FICBOOK] Single-part work detected: ${ficId}`
-        );
-
-        return [{
-          url: currentUrl.pathname,
-          title: "Часть 1"
-        }];
-      }
+      return [{
+        url: currentUrl.pathname,
+        title: "Часть 1"
+      }];
     }
   }
 
@@ -295,72 +328,24 @@ async function collectChapterLinks(page, ficId) {
 }
 
 async function extractChapterText(page) {
-  const selectors = [
-    "#part_content",
-    "#chapter-content",
-    ".chapter-content",
-    ".chapter-text",
-    ".text-content",
-    ".fanfic-text",
-    ".part-content",
-    "article .text",
-    ".content .text",
-    ".chapter .text"
-  ];
+  const candidate = await findChapterContent(page);
 
-  for (const selector of selectors) {
-    const locator = page.locator(selector).first();
-
-    if (await locator.count() === 0) continue;
-
-    const text = await locator.innerText({
-      timeout: 4000
-    }).catch(() => "");
-
-    if (text.trim().length > 0) {
-      return text.trim();
-    }
-  }
-
-  const fallback = await page.evaluate(() => {
-    const candidates = [];
-
-    for (const element of document.querySelectorAll(
-      "div, article, section"
-    )) {
-      if (element.querySelector("h1")) continue;
-
-      const paragraphs = element.querySelectorAll("p");
-
-      if (paragraphs.length < 2) continue;
-
-      const text = Array.from(paragraphs)
-        .map(p => p.innerText || "")
-        .filter(Boolean)
-        .join("\n\n")
-        .trim();
-
-      if (text.length > 100) {
-        candidates.push({
-          text,
-          length: text.length
-        });
-      }
-    }
-
-    candidates.sort((a, b) => b.length - a.length);
-
-    return candidates[0]?.text ?? "";
-  });
-
-  if (!fallback.trim()) {
+  if (!candidate) {
     throw new FicbookError(
       "Could not extract chapter text",
       "CHAPTER_TEXT_NOT_FOUND"
     );
   }
 
-  return fallback.trim();
+  console.log(
+    "[FICBOOK] Chapter body extracted from " +
+    candidate.selector +
+    " (" +
+    candidate.text.length +
+    " characters)"
+  );
+
+  return candidate.text;
 }
 
 async function readChapter(page, link, index) {
@@ -397,6 +382,106 @@ async function readChapter(page, link, index) {
   return chapter;
 }
 
+const RANDOM_WORK_LABEL = /случайн(?:ая|ый)\s+(?:работа|фанфик)|random\s+(?:work|fic)/i;
+
+const RANDOM_WORK_STRATEGIES = [
+  {
+    name: "accessible-link",
+    locate: page => page.getByRole("link", { name: RANDOM_WORK_LABEL })
+  },
+  {
+    name: "accessible-button",
+    locate: page => page.getByRole("button", { name: RANDOM_WORK_LABEL })
+  },
+  {
+    name: "aria-label",
+    selector: 'a[aria-label*="случайн" i], button[aria-label*="случайн" i], [role="link"][aria-label*="случайн" i], [role="button"][aria-label*="случайн" i]'
+  },
+  {
+    name: "title",
+    selector: 'a[title*="случайн" i], button[title*="случайн" i], [role="link"][title*="случайн" i], [role="button"][title*="случайн" i]'
+  },
+  {
+    name: "random-href",
+    selector: 'a[href*="random" i], a[href*="случайн" i], [data-action*="random" i], [data-testid*="random" i]'
+  },
+  {
+    name: "visible-text",
+    locate: page => page.getByText(RANDOM_WORK_LABEL)
+  }
+];
+
+async function findRandomWorkControl(page) {
+  for (const strategy of RANDOM_WORK_STRATEGIES) {
+    let locator;
+
+    try {
+      locator = strategy.locate
+        ? strategy.locate(page)
+        : page.locator(strategy.selector);
+    } catch {
+      continue;
+    }
+
+    const count = await locator.count().catch(() => 0);
+
+    for (let index = 0; index < count; index += 1) {
+      const candidate = locator.nth(index);
+      const visible = await candidate.isVisible().catch(() => false);
+      if (!visible) continue;
+
+      const target = await candidate.evaluate(element => {
+        const control = element.closest(
+          'a, button, [role="link"], [role="button"], [onclick], [data-action]'
+        ) || element;
+
+        const href = control.getAttribute("href") || "";
+        let safeHref = true;
+
+        if (href && !href.startsWith("#")) {
+          try {
+            const url = new URL(href, location.href);
+            safeHref =
+              url.protocol === "https:" &&
+              (
+                url.hostname === "ficbook.net" ||
+                url.hostname.endsWith(".ficbook.net")
+              );
+          } catch {
+            safeHref = false;
+          }
+        }
+
+        return {
+          label: [
+            control.innerText,
+            control.getAttribute("aria-label"),
+            control.getAttribute("title"),
+            control.getAttribute("data-action"),
+            control.getAttribute("data-testid")
+          ].filter(Boolean).join(" "),
+          href,
+          safeHref
+        };
+      }).catch(() => null);
+
+      if (!target || !target.safeHref) continue;
+
+      const labelMatches = RANDOM_WORK_LABEL.test(target.label);
+      const hrefMatches = /random|случайн/i.test(target.href);
+
+      if (!labelMatches && !hrefMatches) continue;
+
+      return {
+        locator: candidate,
+        strategy: strategy.name
+      };
+    }
+  }
+
+  return null;
+}
+
 export async function pickRandomFic() {
   if (pickInProgress) {
     throw new FicbookError(
@@ -416,26 +501,23 @@ export async function pickRandomFic() {
       await openPage(page, "/");
     }
 
-    console.log("[FICBOOK] Looking for random-work link...");
+    console.log("[FICBOOK] Looking for random-work control...");
 
-    const searchBox = page.getByRole("searchbox").first();
+    const randomControl = await findRandomWorkControl(page);
 
-    if (await searchBox.count() > 0) {
-      await searchBox.click();
-    }
-
-    const randomLink = page
-      .getByRole("link", { name: /Случайная работа/i })
-      .first();
-
-    if (await randomLink.count() === 0) {
+    if (!randomControl) {
       throw new FicbookError(
-        'Ficbook random-work link was not found. The site UI may have changed.',
+        "Ficbook random-work control was not found. Checked accessible links/buttons, aria-label, title, random hrefs and visible text.",
         "RANDOM_LINK_NOT_FOUND"
       );
     }
 
-    await randomLink.click({ timeout: 20000 });
+    console.log(
+      "[FICBOOK] Random-work control matched: " +
+      randomControl.strategy
+    );
+
+    await randomControl.locator.click({ timeout: 20000 });
 
     await page.waitForLoadState("domcontentloaded", {
       timeout: 30000

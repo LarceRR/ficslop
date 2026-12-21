@@ -43,86 +43,28 @@ function updateState(values) {
   });
 }
 
-async function confirmAgeNoticeIfPresent() {
-  const dialog = page.getByRole("dialog").first();
-
-  if (await dialog.count() === 0) {
-    return { detected: false, confirmed: false };
-  }
-
-  const notice = dialog.getByText(AGE_NOTICE).first();
-
-  const noticeVisible = await notice
+async function detectAgeNoticeIfPresent() {
+  const noticeVisible = await page
+    .getByText(AGE_NOTICE)
+    .first()
     .isVisible()
     .catch(() => false);
 
-  if (!noticeVisible) {
-    return { detected: false, confirmed: false };
+  const confirmationVisible = await page
+    .getByText(/Мне есть 18 лет/i)
+    .first()
+    .isVisible()
+    .catch(() => false);
+
+  if (!noticeVisible && !confirmationVisible) {
+    return false;
   }
 
-  console.log("[BROWSER] Age confirmation detected.");
+  console.log(
+    "[BROWSER] Ficbook age confirmation requires user interaction."
+  );
 
-  // Ищем исключительно кнопку подтверждения 18+.
-  let confirmButton = dialog
-    .getByRole("button", {
-      name: /Мне есть 18 лет/i
-    })
-    .first();
-
-  // Запасной вариант, если кнопка реализована через div или span.
-  if (await confirmButton.count() === 0) {
-    confirmButton = dialog
-      .getByText(/Мне есть 18 лет/i)
-      .first();
-  }
-
-  if (await confirmButton.count() === 0) {
-    console.error(
-      '[BROWSER] Positive age confirmation button was not found.'
-    );
-
-    return {
-      detected: true,
-      confirmed: false,
-      error: "AGE_CONFIRMATION_BUTTON_NOT_FOUND"
-    };
-  }
-
-  try {
-    console.log(
-      '[BROWSER] Clicking "Мне есть 18 лет"...'
-    );
-
-    await confirmButton.click({
-      timeout: 8000
-    });
-
-    await notice.waitFor({
-      state: "hidden",
-      timeout: 10000
-    });
-
-    console.log(
-      "[BROWSER] Age confirmation completed successfully."
-    );
-
-    return {
-      detected: true,
-      confirmed: true
-    };
-
-  } catch (error) {
-    console.error(
-      "[BROWSER] Age confirmation failed:",
-      error.message
-    );
-
-    return {
-      detected: true,
-      confirmed: false,
-      error: error.message
-    };
-  }
+  return true;
 }
 
 export async function refreshBrowserState() {
@@ -171,78 +113,17 @@ export async function refreshBrowserState() {
       return getBrowserState();
     }
 
-    // Автоматически подтверждаем возраст.
-    const ageConfirmation =
-      await confirmAgeNoticeIfPresent();
+    const ageNoticeDetected = await detectAgeNoticeIfPresent();
 
-    if (
-      ageConfirmation.detected &&
-      !ageConfirmation.confirmed
-    ) {
+    if (ageNoticeDetected) {
       updateState({
         status: "manual_intervention_required",
         reason: "AGE_CONFIRMATION_REQUIRED",
-        manualActionRequired: true,
-        title,
-        url: page.url(),
-        httpStatus: lastNavigationStatus,
-        error: ageConfirmation.error ?? null
-      });
-
-      return getBrowserState();
-    }
-
-    // После нажатия заново проверяем состояние страницы.
-    currentUrl = new URL(page.url());
-    title = await page.title().catch(() => null);
-
-    challengeCount = await page
-      .locator(CHALLENGE_SELECTORS)
-      .count()
-      .catch(() => 0);
-
-    bodyText = await page
-      .locator("body")
-      .innerText({ timeout: 2000 })
-      .catch(() => "");
-
-    isChallenge =
-      challengeCount > 0 ||
-      CHALLENGE_TITLE.test(title ?? "") ||
-      CHALLENGE_TITLE.test(currentUrl.pathname) ||
-      CHALLENGE_TEXT.test(bodyText);
-
-    if (isChallenge) {
-      updateState({
-        status: "manual_intervention_required",
-        reason: "CLOUDFLARE_CHALLENGE",
         manualActionRequired: true,
         title,
         url: page.url(),
         httpStatus: lastNavigationStatus,
         error: null
-      });
-
-      return getBrowserState();
-    }
-
-    // Проверяем, исчезло ли окно 18+.
-    const ageNoticeVisible = await page
-      .getByRole("dialog")
-      .getByText(AGE_NOTICE)
-      .first()
-      .isVisible()
-      .catch(() => false);
-
-    if (ageNoticeVisible) {
-      updateState({
-        status: "manual_intervention_required",
-        reason: "AGE_CONFIRMATION_REQUIRED",
-        manualActionRequired: true,
-        title,
-        url: page.url(),
-        httpStatus: lastNavigationStatus,
-        error: "Age confirmation dialog is still visible"
       });
 
       return getBrowserState();
