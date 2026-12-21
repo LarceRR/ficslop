@@ -5,6 +5,15 @@
  * We only validate that the value occupies one safe URL path segment. Whether
  * it is a real work is validated against the loaded Ficbook page.
  */
+function isSafePathSegment(value) {
+  return Boolean(
+    value &&
+    value !== "." &&
+    value !== ".." &&
+    !/[\\/?#\u0000-\u001f\u007f]/.test(value)
+  );
+}
+
 function decodePathSegment(value) {
   let decoded;
 
@@ -14,16 +23,7 @@ function decodePathSegment(value) {
     return null;
   }
 
-  if (
-    !decoded ||
-    decoded === "." ||
-    decoded === ".." ||
-    /[\\/?#\u0000-\u001f\u007f]/.test(decoded)
-  ) {
-    return null;
-  }
-
-  return decoded;
+  return isSafePathSegment(decoded) ? decoded : null;
 }
 
 export function normalizeFicId(value) {
@@ -50,9 +50,9 @@ export function parseFicbookReadPath(pathname) {
 }
 
 export function buildFicbookReadPath(ficId) {
-  const normalizedId = normalizeFicId(ficId);
+  const normalizedId = String(ficId ?? "").trim();
 
-  if (!normalizedId) {
+  if (!isSafePathSegment(normalizedId)) {
     throw new TypeError("Invalid Ficbook story ID path segment");
   }
 
