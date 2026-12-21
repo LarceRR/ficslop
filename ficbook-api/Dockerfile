@@ -34,9 +34,11 @@ RUN mkdir -p /app/.ficbook-profile \
 COPY --chown=node:node src ./src
 COPY --chown=node:node entrypoint.sh ./entrypoint.sh
 
-USER node
-
+# Normalize the shell script as root because sed -i creates a temporary file
+# in /app, which is not writable by the unprivileged node user.
 RUN sed -i 's/\r$//' ./entrypoint.sh && chmod +x ./entrypoint.sh
+
+USER node
 
 EXPOSE 3000 6080
 
