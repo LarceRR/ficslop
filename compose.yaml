@@ -16,7 +16,9 @@ services:
       context: ./ficbook-api
       dockerfile: Dockerfile
     container_name: ficbook-api
+    hostname: ficbook-api
     restart: unless-stopped
+    stop_grace_period: 60s
     init: true
     shm_size: "1gb"
     ports:
