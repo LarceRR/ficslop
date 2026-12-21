@@ -1,0 +1,2 @@
+# Keep shell scripts executable with a valid Linux shebang after Windows checkout.
+*.sh text eol=lf
