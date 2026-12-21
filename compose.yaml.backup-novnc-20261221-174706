@@ -1,0 +1,45 @@
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      - TZ=Europe/Amsterdam
+      - GENERIC_TIMEZONE=Europe/Amsterdam
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+  ficbook-api:
+    build:
+      context: ./ficbook-api
+      dockerfile: Dockerfile
+    container_name: ficbook-api
+    restart: unless-stopped
+    init: true
+    shm_size: "1gb"
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      - TZ=Europe/Amsterdam
+      - HOST=0.0.0.0
+      - PORT=3000
+      - FICBOOK_HEADLESS=true
+      - FICBOOK_USER_DATA_DIR=/app/.ficbook-profile
+    volumes:
+      - ficbook_profile:/app/.ficbook-profile
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  n8n_data:
+  ficbook_profile:

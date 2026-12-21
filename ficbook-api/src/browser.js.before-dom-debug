@@ -1,0 +1,323 @@
+import { chromium } from "patchright";
+
+const USER_DATA_DIR =
+  process.env.FICBOOK_USER_DATA_DIR ?? "./.ficbook-profile";
+
+const HEADLESS = process.env.FICBOOK_HEADLESS === "true";
+
+const state = {
+  status: "not_started",
+  reason: null,
+  manualActionRequired: false,
+  httpStatus: null,
+  title: null,
+  url: null,
+  error: null,
+  checkedAt: null
+};
+
+let browserContext = null;
+let page = null;
+let lastNavigationStatus = null;
+
+const CHALLENGE_SELECTORS = [
+  'iframe[src*="captcha"]',
+  'iframe[src*="challenge"]',
+  'input[name*="captcha"]',
+  '#challenge-form',
+  '.cf-browser-verification'
+].join(", ");
+
+const CHALLENGE_TITLE =
+  /just a moment|attention required|checking your browser|один момент|проверка безопасности/i;
+
+const CHALLENGE_TEXT =
+  /verify you are human|checking your browser|проверка безопасности/i;
+
+const AGE_NOTICE =
+  /текст фанфика не предназначен для лиц младше 18 лет/i;
+
+function updateState(values) {
+  Object.assign(state, values, {
+    checkedAt: new Date().toISOString()
+  });
+}
+
+export async function refreshBrowserState() {
+  if (!page || page.isClosed()) {
+    updateState({
+      status: "closed",
+      manualActionRequired: false,
+      reason: "BROWSER_CLOSED"
+    });
+
+    return getBrowserState();
+  }
+
+  try {
+    const currentUrl = new URL(page.url());
+    const title = await page.title().catch(() => null);
+
+    const challengeCount = await page
+      .locator(CHALLENGE_SELECTORS)
+      .count()
+      .catch(() => 0);
+
+    const ageNoticeCount = await page
+      .getByRole("dialog")
+      .getByText(AGE_NOTICE)
+      .count()
+      .catch(() => 0);
+
+    const bodyText = await page
+      .locator("body")
+      .innerText({ timeout: 2000 })
+      .catch(() => "");
+
+    const isChallenge =
+      challengeCount > 0 ||
+      CHALLENGE_TITLE.test(title ?? "") ||
+      CHALLENGE_TITLE.test(currentUrl.pathname) ||
+      CHALLENGE_TEXT.test(bodyText);
+
+    const isAgeNotice = ageNoticeCount > 0;
+
+    const isFicbook =
+      currentUrl.protocol === "https:" &&
+      (
+        currentUrl.hostname === "ficbook.net" ||
+        currentUrl.hostname.endsWith(".ficbook.net")
+      );
+
+    if (isChallenge) {
+      updateState({
+        status: "manual_intervention_required",
+        reason: "CLOUDFLARE_CHALLENGE",
+        manualActionRequired: true,
+        title,
+        url: page.url(),
+        httpStatus: lastNavigationStatus,
+        error: null
+      });
+
+      return getBrowserState();
+    }
+
+    if (isAgeNotice) {
+      updateState({
+        status: "manual_intervention_required",
+        reason: "AGE_CONFIRMATION_REQUIRED",
+        manualActionRequired: true,
+        title,
+        url: page.url(),
+        httpStatus: lastNavigationStatus,
+        error: null
+      });
+
+      return getBrowserState();
+    }
+
+    if (lastNavigationStatus === 403) {
+      updateState({
+        status: "manual_intervention_required",
+        reason: "HTTP_403",
+        manualActionRequired: true,
+        title,
+        url: page.url(),
+        httpStatus: 403,
+        error: "Ficbook returned HTTP 403"
+      });
+
+      return getBrowserState();
+    }
+
+    if (!isFicbook) {
+      updateState({
+        status: "error",
+        reason: "UNEXPECTED_DOMAIN",
+        manualActionRequired: false,
+        title,
+        url: page.url(),
+        error: "Browser navigated outside Ficbook domain"
+      });
+
+      return getBrowserState();
+    }
+
+    if (
+      lastNavigationStatus !== null &&
+      lastNavigationStatus >= 400
+    ) {
+      updateState({
+        status: "error",
+        reason: "HTTP_ERROR",
+        manualActionRequired: false,
+        title,
+        url: page.url(),
+        httpStatus: lastNavigationStatus,
+        error: `Ficbook returned HTTP ${lastNavigationStatus}`
+      });
+
+      return getBrowserState();
+    }
+
+    updateState({
+      status: "ready",
+      reason: null,
+      manualActionRequired: false,
+      title,
+      url: page.url(),
+      httpStatus: lastNavigationStatus,
+      error: null
+    });
+
+  } catch (error) {
+    updateState({
+      status: "error",
+      reason: "STATE_CHECK_FAILED",
+      manualActionRequired: false,
+      error: error.message
+    });
+  }
+
+  return getBrowserState();
+}
+
+export async function startBrowser() {
+  if (browserContext && page && !page.isClosed()) {
+    return browserContext;
+  }
+
+  updateState({
+    status: "starting",
+    reason: null,
+    manualActionRequired: false,
+    error: null
+  });
+
+  try {
+    console.log("[BROWSER] Launching Chrome...");
+
+    browserContext = await chromium.launchPersistentContext(
+      USER_DATA_DIR,
+      {
+        headless: HEADLESS,
+        channel: "chrome",
+        locale: "ru-RU",
+        timezoneId: "Europe/Moscow",
+        viewport: null,
+        args: [
+          "--no-first-run",
+          "--no-default-browser-check"
+        ]
+      }
+    );
+
+    browserContext.on("close", () => {
+      browserContext = null;
+      page = null;
+
+      if (state.status !== "stopping") {
+        updateState({
+          status: "closed",
+          reason: "BROWSER_CLOSED",
+          manualActionRequired: false
+        });
+      }
+
+      console.log("[BROWSER] Browser context closed");
+    });
+
+    page =
+      browserContext.pages()[0] ??
+      await browserContext.newPage();
+
+    page.on("response", response => {
+      try {
+        if (
+          response.request().isNavigationRequest() &&
+          response.frame() === page.mainFrame()
+        ) {
+          lastNavigationStatus = response.status();
+        }
+      } catch {
+        // Ignore responses from frames that have already navigated.
+      }
+    });
+
+    updateState({
+      status: "navigating"
+    });
+
+    console.log("[BROWSER] Opening Ficbook...");
+
+    const response = await page.goto(
+      "https://ficbook.net/",
+      {
+        waitUntil: "domcontentloaded",
+        timeout: 45000
+      }
+    );
+
+    lastNavigationStatus = response?.status() ?? null;
+
+    await refreshBrowserState();
+
+    console.log(
+      `[BROWSER] State: ${state.status}; reason: ${state.reason ?? "none"}; HTTP: ${state.httpStatus}`
+    );
+
+    if (state.manualActionRequired) {
+      console.log(
+        "[BROWSER] Manual intervention required. Browser remains open."
+      );
+    } else if (state.status === "ready") {
+      console.log("[BROWSER] Ficbook is accessible.");
+    }
+
+    return browserContext;
+
+  } catch (error) {
+    updateState({
+      status: "error",
+      reason: "BROWSER_START_FAILED",
+      manualActionRequired: false,
+      error: error.message
+    });
+
+    console.error("[BROWSER ERROR]", error);
+
+    throw error;
+  }
+}
+
+export function getBrowserPage() {
+  if (!page || page.isClosed()) {
+    throw new Error("Browser page is not available");
+  }
+
+  return page;
+}
+
+export function getBrowserState() {
+  return { ...state };
+}
+
+export async function closeBrowser() {
+  if (!browserContext) return;
+
+  updateState({
+    status: "stopping",
+    reason: null,
+    manualActionRequired: false
+  });
+
+  await browserContext.close();
+
+  browserContext = null;
+  page = null;
+
+  updateState({
+    status: "stopped"
+  });
+}

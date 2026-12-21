@@ -1,0 +1,6 @@
+node_modules
+.ficbook-profile
+.git
+.env
+*.log
+vnc_password.txt
