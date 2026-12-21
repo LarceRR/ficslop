@@ -31,6 +31,8 @@ services:
       - FICBOOK_HEADLESS=false
       - FICBOOK_USER_DATA_DIR=/app/.ficbook-profile
     volumes:
+      # Development source mount: edit files on the host without rebuilding the image.
+      - ./ficbook-api/src:/app/src:ro
       - ficbook_profile:/app/.ficbook-profile
     secrets:
       - ficbook_vnc_password
