@@ -10,7 +10,10 @@ import {
   getAuthSession,
   validateAuthSession
 } from "./auth-sessions.js";
-import { handleRandomFic } from "./routes/fanfics.js";
+import {
+  handleRandomFicMetadata,
+  handleFicById
+} from "./routes/fanfics.js";
 
 const HOST = process.env.HOST || "0.0.0.0";
 const PORT = Number(process.env.PORT || 3000);
@@ -289,7 +292,26 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
-      return await handleRandomFic(res, sendJson);
+      return await handleRandomFicMetadata(res, sendJson);
+    }
+
+    const ficMatch = url.pathname.match(
+      /^\/api\/v1\/fanfics\/([^/]+)$/
+    );
+
+    if (ficMatch) {
+      if (req.method !== "GET") {
+        return sendJson(res, 405, {
+          success: false,
+          error: "METHOD_NOT_ALLOWED"
+        });
+      }
+
+      return await handleFicById(
+        res,
+        sendJson,
+        ficMatch[1]
+      );
     }
 
     return sendJson(res, 404, {
