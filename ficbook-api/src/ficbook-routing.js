@@ -59,10 +59,56 @@ export function buildFicbookReadPath(ficId) {
   return "/readfic/" + encodeURIComponent(normalizedId);
 }
 
+
 /**
- * Ficbook work identifiers are opaque, but part links use a numeric part
- * index. Keep this check scoped to the chapter segment only.
+ * Recognize an actual chapter link from Ficbook's markup.
+ * Work and chapter identifiers are treated as opaque path segments.
+ * The semantic "part-link" class distinguishes chapters from /comments and
+ * other routes below a work page.
  */
-export function isFicbookChapterId(value) {
-  return /^\d+$/.test(String(value ?? ""));
+export function parseFicbookChapterLink(
+  href,
+  className,
+  ficId,
+  baseUrl = "https://ficbook.net"
+) {
+  const classes = String(className ?? "").split(/\\s+/).filter(Boolean);
+
+  if (!classes.includes("part-link")) {
+    return null;
+  }
+
+  let url;
+
+  try {
+    url = new URL(String(href ?? ""), baseUrl);
+  } catch {
+    return null;
+  }
+
+  if (
+    url.protocol !== "https:" ||
+    (
+      url.hostname !== "ficbook.net" &&
+      !url.hostname.endsWith(".ficbook.net")
+    )
+  ) {
+    return null;
+  }
+
+  const route = parseFicbookReadPath(url.pathname);
+
+  if (
+    !route ||
+    route.ficId !== String(ficId) ||
+    route.chapterId === null
+  ) {
+    return null;
+  }
+
+  return {
+    ficId: route.ficId,
+    chapterId: route.chapterId,
+    url: url.pathname
+  };
 }
