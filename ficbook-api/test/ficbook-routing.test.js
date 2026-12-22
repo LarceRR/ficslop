@@ -75,3 +75,23 @@ test("accepts numeric chapter indexes with opaque work IDs", () => {
 
   assert.equal(isFicbookChapterId(route.chapterId), true);
 });
+
+test("accepts Ficbook's actual UUID work URL and numeric chapter href", () => {
+  const route = parseFicbookReadPath(
+    "/readfic/019df1fa-7166-7c73-bc91-4f303fc0aab3/41905063"
+  );
+
+  assert.deepEqual(route, {
+    ficId: "019df1fa-7166-7c73-bc91-4f303fc0aab3",
+    chapterId: "41905063"
+  });
+  assert.equal(isFicbookChapterId(route.chapterId), true);
+  assert.equal(
+    isFicbookChapterId(
+      parseFicbookReadPath(
+        "/readfic/019df1fa-7166-7c73-bc91-4f303fc0aab3/comments"
+      ).chapterId
+    ),
+    false
+  );
+});
