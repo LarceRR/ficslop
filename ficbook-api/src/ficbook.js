@@ -8,7 +8,8 @@ import { buildFicMetadata } from "./ficbook-metadata.js";
 import {
   buildFicbookReadPath,
   normalizeFicId,
-  parseFicbookReadPath
+  parseFicbookReadPath,
+  isFicbookChapterId
 } from "./ficbook-routing.js";
 
 const BASE_URL = "https://ficbook.net";
@@ -320,51 +321,55 @@ async function hasChapterContent(page) {
 }
 
 async function collectChapterLinks(page, ficId) {
-  const links = await page.locator("a[href]").evaluateAll(
-    (anchors, id) => {
-      const seen = new Set();
-
-      return anchors.flatMap(anchor => {
-        try {
-          const url = new URL(anchor.href, location.origin);
-          const parts = url.pathname.split("/").filter(Boolean);
-
-          if (
-            url.hostname !== location.hostname ||
-            parts.length !== 3 ||
-            parts[0] !== "readfic"
-          ) {
-            return [];
-          }
-
-          const parentId = decodeURIComponent(parts[1]);
-          const chapterId = decodeURIComponent(parts[2]);
-
-          // Story IDs are opaque: compare the full parent ID, do not assume
-          // it is numeric or has any particular UUID shape.
-          if (parentId !== id || !chapterId) {
-            return [];
-          }
-
-          const path = url.pathname;
-
-          if (seen.has(path)) return [];
-
-          seen.add(path);
-
-          return [{
-            url: path,
-            title: anchor.innerText.trim() ||
-              anchor.getAttribute("aria-label") ||
-              null
-          }];
-        } catch {
-          return [];
-        }
-      });
-    },
-    String(ficId)
+  const anchors = await page.locator("a[href]").evaluateAll(elements =>
+    elements.map(anchor => ({
+      href: anchor.href,
+      title: anchor.innerText.trim() ||
+        anchor.getAttribute("aria-label") ||
+        null
+    }))
   );
+
+  const seen = new Set();
+  const links = [];
+
+  for (const anchor of anchors) {
+    try {
+      const url = new URL(anchor.href, BASE_URL);
+
+      if (
+        url.hostname !== "ficbook.net" &&
+        !url.hostname.endsWith(".ficbook.net")
+      ) {
+        continue;
+      }
+
+      const route = parseFicbookReadPath(url.pathname);
+
+      // Work ID is opaque (numeric or UUID). A chapter link must have a
+      // numeric part index; this intentionally excludes /comments and
+      // other non-chapter routes below the work URL.
+      if (
+        !route ||
+        route.ficId !== String(ficId) ||
+        !isFicbookChapterId(route.chapterId)
+      ) {
+        continue;
+      }
+
+      const path = url.pathname;
+
+      if (seen.has(path)) continue;
+
+      seen.add(path);
+      links.push({
+        url: path,
+        title: anchor.title
+      });
+    } catch {
+      // Ignore malformed anchors and keep scanning other chapter links.
+    }
+  }
 
   const currentUrl = new URL(page.url());
   const currentRoute = parseFicbookReadPath(currentUrl.pathname);
@@ -387,11 +392,11 @@ async function collectChapterLinks(page, ficId) {
     }
   }
 
-  // If Ficbook opened a specific chapter directly, include it even when the
-  // chapter navigation list does not contain a link to the current page.
+  // If Ficbook opened a specific numeric chapter directly, include it even
+  // when the chapter navigation list does not contain a link to this page.
   if (
     currentRoute?.ficId === String(ficId) &&
-    currentRoute.chapterId !== null &&
+    isFicbookChapterId(currentRoute.chapterId) &&
     !links.some(item => item.url === currentUrl.pathname)
   ) {
     links.unshift({
@@ -399,6 +404,13 @@ async function collectChapterLinks(page, ficId) {
       title: null
     });
   }
+
+  console.log(
+    "[FICBOOK] Chapter links collected for " +
+    ficId +
+    ": " +
+    links.length
+  );
 
   return links;
 }
