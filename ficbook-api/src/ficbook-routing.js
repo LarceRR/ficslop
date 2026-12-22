@@ -58,3 +58,11 @@ export function buildFicbookReadPath(ficId) {
 
   return "/readfic/" + encodeURIComponent(normalizedId);
 }
+
+/**
+ * Ficbook work identifiers are opaque, but part links use a numeric part
+ * index. Keep this check scoped to the chapter segment only.
+ */
+export function isFicbookChapterId(value) {
+  return /^\\d+$/.test(String(value ?? ""));
+}
