@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import {
   buildFicbookReadPath,
   normalizeFicId,
-  parseFicbookReadPath
+  parseFicbookReadPath,
+  isFicbookChapterId
 } from "../src/ficbook-routing.js";
 
 test("accepts legacy numeric story IDs", () => {
@@ -55,4 +56,21 @@ test("rejects malformed or structurally unsafe paths", () => {
   assert.equal(parseFicbookReadPath("/readfic/%2Fetc%2Fpasswd"), null);
   assert.equal(normalizeFicId(".."), null);
   assert.equal(normalizeFicId(""), null);
+});
+
+test("does not mistake the comments route for a chapter", () => {
+  const route = parseFicbookReadPath(
+    "/readfic/018d88a3-8c1a-749a-ac7d-a9dcf009c342/comments"
+  );
+
+  assert.equal(route.ficId, "018d88a3-8c1a-749a-ac7d-a9dcf009c342");
+  assert.equal(isFicbookChapterId(route.chapterId), false);
+});
+
+test("accepts numeric chapter indexes with opaque work IDs", () => {
+  const route = parseFicbookReadPath(
+    "/readfic/018d88a3-8c1a-749a-ac7d-a9dcf009c342/3"
+  );
+
+  assert.equal(isFicbookChapterId(route.chapterId), true);
 });
