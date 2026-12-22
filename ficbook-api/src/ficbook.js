@@ -9,7 +9,7 @@ import {
   buildFicbookReadPath,
   normalizeFicId,
   parseFicbookReadPath,
-  isFicbookChapterId
+  parseFicbookChapterLink
 } from "./ficbook-routing.js";
 
 const BASE_URL = "https://ficbook.net";
@@ -321,9 +321,10 @@ async function hasChapterContent(page) {
 }
 
 async function collectChapterLinks(page, ficId) {
-  const anchors = await page.locator("a[href]").evaluateAll(elements =>
+  const anchors = await page.locator("a.part-link[href]").evaluateAll(elements =>
     elements.map(anchor => ({
       href: anchor.href,
+      className: anchor.className,
       title: anchor.innerText.trim() ||
         anchor.getAttribute("aria-label") ||
         null
@@ -334,41 +335,21 @@ async function collectChapterLinks(page, ficId) {
   const links = [];
 
   for (const anchor of anchors) {
-    try {
-      const url = new URL(anchor.href, BASE_URL);
+    const chapterLink = parseFicbookChapterLink(
+      anchor.href,
+      anchor.className,
+      ficId
+    );
 
-      if (
-        url.hostname !== "ficbook.net" &&
-        !url.hostname.endsWith(".ficbook.net")
-      ) {
-        continue;
-      }
-
-      const route = parseFicbookReadPath(url.pathname);
-
-      // Work ID is opaque (numeric or UUID). A chapter link must have a
-      // numeric part index; this intentionally excludes /comments and
-      // other non-chapter routes below the work URL.
-      if (
-        !route ||
-        route.ficId !== String(ficId) ||
-        !isFicbookChapterId(route.chapterId)
-      ) {
-        continue;
-      }
-
-      const path = url.pathname;
-
-      if (seen.has(path)) continue;
-
-      seen.add(path);
-      links.push({
-        url: path,
-        title: anchor.title
-      });
-    } catch {
-      // Ignore malformed anchors and keep scanning other chapter links.
+    if (!chapterLink || seen.has(chapterLink.url)) {
+      continue;
     }
+
+    seen.add(chapterLink.url);
+    links.push({
+      url: chapterLink.url,
+      title: anchor.title
+    });
   }
 
   const currentUrl = new URL(page.url());
@@ -392,17 +373,21 @@ async function collectChapterLinks(page, ficId) {
     }
   }
 
-  // If Ficbook opened a specific numeric chapter directly, include it even
-  // when the chapter navigation list does not contain a link to this page.
+  // If Ficbook opened a chapter directly, include it only when the page
+  // actually contains chapter text. No chapter-ID format is assumed.
   if (
     currentRoute?.ficId === String(ficId) &&
-    isFicbookChapterId(currentRoute.chapterId) &&
+    currentRoute.chapterId !== null &&
     !links.some(item => item.url === currentUrl.pathname)
   ) {
-    links.unshift({
-      url: currentUrl.pathname,
-      title: null
-    });
+    const hasContent = await hasChapterContent(page);
+
+    if (hasContent) {
+      links.unshift({
+        url: currentUrl.pathname,
+        title: null
+      });
+    }
   }
 
   console.log(
