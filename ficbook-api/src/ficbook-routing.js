@@ -72,7 +72,7 @@ export function parseFicbookChapterLink(
   ficId,
   baseUrl = "https://ficbook.net"
 ) {
-  const classes = String(className ?? "").split(/\\s+/).filter(Boolean);
+  const classes = String(className ?? "").split(/\s+/).filter(Boolean);
 
   if (!classes.includes("part-link")) {
     return null;
