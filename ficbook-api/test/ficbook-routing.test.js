@@ -4,7 +4,7 @@ import {
   buildFicbookReadPath,
   normalizeFicId,
   parseFicbookReadPath,
-  isFicbookChapterId
+  parseFicbookChapterLink
 } from "../src/ficbook-routing.js";
 
 test("accepts legacy numeric story IDs", () => {
@@ -23,20 +23,16 @@ test("accepts UUID story IDs without format-specific branching", () => {
     parseFicbookReadPath("/readfic/" + uuid),
     { ficId: uuid, chapterId: null }
   );
-  assert.equal(
-    buildFicbookReadPath(uuid),
-    "/readfic/" + uuid
-  );
+  assert.equal(buildFicbookReadPath(uuid), "/readfic/" + uuid);
 });
 
-test("parses chapter routes while keeping story IDs opaque", () => {
+test("parses opaque story and chapter identifiers", () => {
   const id = "legacy_key-01";
   const chapterId = "part-018d88a3-8c1a-749a-ac7d-a9dcf009c342";
   assert.deepEqual(
     parseFicbookReadPath("/readfic/" + id + "/" + chapterId),
     { ficId: id, chapterId }
   );
-  assert.equal(isFicbookChapterId(chapterId), false);
 });
 
 test("decodes URL-encoded IDs and builds safe story paths", () => {
@@ -44,10 +40,7 @@ test("decodes URL-encoded IDs and builds safe story paths", () => {
     parseFicbookReadPath("/readfic/work%20id"),
     { ficId: "work id", chapterId: null }
   );
-  assert.equal(
-    buildFicbookReadPath("work id"),
-    "/readfic/work%20id"
-  );
+  assert.equal(buildFicbookReadPath("work id"), "/readfic/work%20id");
 });
 
 test("rejects malformed or structurally unsafe paths", () => {
@@ -59,39 +52,46 @@ test("rejects malformed or structurally unsafe paths", () => {
   assert.equal(normalizeFicId(""), null);
 });
 
-test("does not mistake the comments route for a chapter", () => {
-  const route = parseFicbookReadPath(
-    "/readfic/018d88a3-8c1a-749a-ac7d-a9dcf009c342/comments"
-  );
+test("parses the actual Ficbook part-link markup", () => {
+  const ficId = "019df1fa-7166-7c73-bc91-4f303fc0aab3";
 
-  assert.equal(route.ficId, "018d88a3-8c1a-749a-ac7d-a9dcf009c342");
-  assert.equal(isFicbookChapterId(route.chapterId), false);
-});
-
-test("accepts numeric chapter indexes with opaque work IDs", () => {
-  const route = parseFicbookReadPath(
-    "/readfic/018d88a3-8c1a-749a-ac7d-a9dcf009c342/3"
-  );
-
-  assert.equal(isFicbookChapterId(route.chapterId), true);
-});
-
-test("accepts Ficbook's actual UUID work URL and numeric chapter href", () => {
-  const route = parseFicbookReadPath(
-    "/readfic/019df1fa-7166-7c73-bc91-4f303fc0aab3/41905063"
-  );
-
-  assert.deepEqual(route, {
-    ficId: "019df1fa-7166-7c73-bc91-4f303fc0aab3",
-    chapterId: "41905063"
-  });
-  assert.equal(isFicbookChapterId(route.chapterId), true);
-  assert.equal(
-    isFicbookChapterId(
-      parseFicbookReadPath(
-        "/readfic/019df1fa-7166-7c73-bc91-4f303fc0aab3/comments"
-      ).chapterId
+  assert.deepEqual(
+    parseFicbookChapterLink(
+      "https://ficbook.net/readfic/" + ficId + "/41905063#part_content",
+      "part-link ",
+      ficId
     ),
-    false
+    {
+      ficId,
+      chapterId: "41905063",
+      url: "/readfic/" + ficId + "/41905063"
+    }
+  );
+});
+
+test("does not mistake the comments route for a chapter", () => {
+  const ficId = "019df1fa-7166-7c73-bc91-4f303fc0aab3";
+
+  assert.equal(
+    parseFicbookChapterLink(
+      "https://ficbook.net/readfic/" + ficId + "/comments",
+      "comments-link",
+      ficId
+    ),
+    null
+  );
+});
+
+test("chapter ID format is not restricted when the anchor is a part-link", () => {
+  const ficId = "019df1fa-7166-7c73-bc91-4f303fc0aab3";
+  const chapterId = "part-018d88a3-8c1a-749a-ac7d-a9dcf009c342";
+
+  assert.equal(
+    parseFicbookChapterLink(
+      "https://ficbook.net/readfic/" + ficId + "/" + chapterId,
+      "part-link",
+      ficId
+    )?.chapterId,
+    chapterId
   );
 });
