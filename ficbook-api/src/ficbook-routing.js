@@ -64,5 +64,5 @@ export function buildFicbookReadPath(ficId) {
  * index. Keep this check scoped to the chapter segment only.
  */
 export function isFicbookChapterId(value) {
-  return /^\\d+$/.test(String(value ?? ""));
+  return /^\d+$/.test(String(value ?? ""));
 }
